@@ -10,14 +10,14 @@
 // It refuses, before deploying anything, unless the tree is clean, wrangler is installed (`npm install --no-package-lock`
 // installs it into the ignored node_modules/ and writes no lockfile), and HEAD is the tip of main on GitHub (read with
 // git's own config left out) with CI passed for it there. It then runs `wrangler deploy` from this checkout and reads
-// the live site back: / must be the index this commit's Worker renders, byte for byte, and /slopcheck/ must answer 200
-// with the page of the Pages project this commit's Worker sends it to. A deploy is complete only when this exits 0.
+// the live site back: / must be the index this commit's Worker renders, byte for byte, and the old editor and FAQ links must redirect
+// to the corresponding pages on the new public editor. A deploy is complete only when this exits 0.
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import worker from "../src/worker.js";
+import worker, { REVIEW_SITE } from "../src/worker.js";
 
 export const REPOSITORY = "synthesisengineering/synthesis-tools-router";
 export const REMOTE = `https://github.com/${REPOSITORY}.git`;
@@ -123,26 +123,10 @@ export async function preflight({ repo = ROOT, run = runCommand, sleep = delay }
   return { head, problems };
 }
 
-// Where this commit's Worker sends a tool's path: it runs with a fetch that records the request and answers nothing.
-async function toolOrigin(site, toolPath) {
-  const seen = [];
-  const saved = globalThis.fetch;
-  globalThis.fetch = async (request) => {
-    seen.push(String(request.url ?? request));
-    return new Response(null, { status: 204 });
-  };
+async function get(fetchImpl, url, redirect = "follow") {
   try {
-    await worker.fetch(new Request(`${site}${toolPath}`), {}, {});
-  } finally {
-    globalThis.fetch = saved;
-  }
-  return seen[0] ?? "";
-}
-
-async function get(fetchImpl, url) {
-  try {
-    const response = await fetchImpl(url, { headers: { "cache-control": "no-cache" } });
-    return { status: response.status, body: await response.text() };
+    const response = await fetchImpl(url, { redirect, headers: { "cache-control": "no-cache" } });
+    return { status: response.status, body: await response.text(), location: response.headers.get("location") };
   } catch (error) {
     return { status: 0, body: "", error: String(error?.message ?? error) };
   }
@@ -160,22 +144,28 @@ function said(answer) {
 export async function readBack({ site = SITE, fetchImpl = (...args) => globalThis.fetch(...args), sleep = delay,
   attempts = 6, interval = 10_000 } = {}) {
   const index = await (await worker.fetch(new Request(`${site}/`), {}, {})).text();
-  const origin = await toolOrigin(site, "/slopcheck/");
   let problems = [];
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const home = await get(fetchImpl, `${site}/`);
-    const tool = await get(fetchImpl, `${site}/slopcheck/`);
-    const source = origin ? await get(fetchImpl, origin) : { status: 0, body: "", error: "this commit routes no /slopcheck/" };
-    const want = titleOf(source.body);
+    const tool = await get(fetchImpl, site + "/slopcheck/", "manual");
+    const faq = await get(fetchImpl, site + "/slopcheck/faq.html?q=reader", "manual");
+    const editor = await get(fetchImpl, REVIEW_SITE + "/");
     problems = [];
     if (home.status !== 200 || home.body !== index) {
-      problems.push(`${site}/ answers ${said(home)}, not the index this commit's Worker renders`);
+      problems.push(site + "/ does not serve the index this commit's Worker renders");
     }
-    if (tool.status !== 200 || source.status !== 200 || !want || titleOf(tool.body) !== want) {
-      problems.push(`${site}/slopcheck/ answers ${said(tool)}, not the page of ${origin || "its Pages project"} (${said(source)})`);
+    if (tool.status !== 308 || tool.location !== REVIEW_SITE + "/") {
+      problems.push(site + "/slopcheck/ answers " + tool.status + " and does not point to the new editor");
+    }
+    if (faq.status !== 308 || faq.location !== REVIEW_SITE + "/faq?q=reader") {
+      problems.push("The old FAQ link did not retain its destination and query");
+    }
+    if (editor.status !== 200 || !titleOf(editor.body).includes("Synthesis Story Review")) {
+      problems.push("The new editor answers " + said(editor));
     }
     if (!problems.length) {
-      return { ok: true, lines: [`${site}/: the index this commit's Worker renders`, `${site}/slopcheck/: ${origin}'s page, "${want}"`] };
+      return { ok: true, lines: [site + "/: the index this commit's Worker renders",
+        "Old editor and FAQ links returned 308 to " + REVIEW_SITE + '. Live editor: "' + titleOf(editor.body) + '"'] };
     }
     if (attempt < attempts) await sleep(interval);
   }
@@ -199,10 +189,15 @@ export async function main(argv = process.argv.slice(2), { repo = ROOT, run = ru
     log([ready, "plan (a dry run: nothing was changed):",
       `  1. ${DEPLOY.join(" ")}, from ${repo}: a production deploy of the Worker on ${SITE}, which the owner approves each time`,
       `  2. read ${SITE}/ back, which must be the index this commit's Worker renders, and ${SITE}/slopcheck/, which must`
-      + " be the page of the Pages project this commit's Worker sends it to"].join("\n"));
+      + " redirect to the live Synthesis Story Review editor"].join("\n"));
     return 0;
   }
   log(ready);
+  const newEditor = await get(fetchImpl ?? globalThis.fetch, REVIEW_SITE + "/");
+  if (newEditor.status !== 200 || !titleOf(newEditor.body).includes("Synthesis Story Review")) {
+    log("Stopped before publishing redirects. The new public editor answers " + said(newEditor));
+    return 1;
+  }
   const deployed = run(DEPLOY, { cwd: repo, inherit: true, timeout: 600_000 });
   if (deployed.status !== 0) {
     log(`stopped: wrangler deploy exited ${deployed.status}; ${SITE} may still serve the previous Worker`);
