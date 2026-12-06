@@ -4,7 +4,7 @@
 
 This public repository is the Cloudflare Worker that serves
 `tools.synthesiswriting.org`. It sends each tool's path prefix to that tool's own
-Cloudflare Pages project (today `/slopcheck/` to `slopcheck.pages.dev`), serves the
+Cloudflare Pages project. The former `/slopcheck/` address redirects article pages and keeps already-open editors connected to their Pages service. The Worker serves the
 tools index at `/` and answers every other path with a 404. `README.md` explains
 why each tool keeps its own repository and deploys on its own.
 
@@ -59,8 +59,7 @@ and adds `npm ci` before the tests.
   anything, unless the tree is clean, wrangler is installed, and HEAD is the tip
   of GitHub's `main` with CI passed for it there. It then runs `wrangler deploy`
   and reads the live site back: `/` must be the index this commit's Worker
-  renders, byte for byte, and `/slopcheck/` must answer with the page of the
-  Pages project the Worker sends it to. A deploy is complete only when the tool
+  renders, byte for byte, and the old editor and FAQ must redirect to their corresponding pages on the new public site. A deploy is complete only when the tool
   exits 0. `test/deploy.test.js` tests it with every git, gh, wrangler and network
   call faked.
 - `npm run deploy` and a bare `wrangler deploy` skip those checks: deploy with the

@@ -11,8 +11,8 @@ import { main, REMOTE, REPOSITORY, SITE } from "../scripts/deploy.mjs";
 
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);
-const ORIGIN = "https://slopcheck.pages.dev/";
-const PAGE = "<!DOCTYPE html><html><head><title>slopcheck: open source slop detection</title></head><body></body></html>";
+const ORIGIN = "https://storyreview.synthesiswork.org/";
+const PAGE = "<!DOCTYPE html><html><head><title>Synthesis Story Review | Review your draft</title></head><body></body></html>";
 const LANDING = await (await worker.fetch(new Request(`${SITE}/`), {}, {})).text();
 const realFetch = globalThis.fetch;
 
@@ -33,7 +33,8 @@ class World {
     this.deployed = false;
     this.stale = 0; // requests to / that still reach the previous Worker
     this.home = null; // what the live / serves once deployed; null: this commit's landing
-    this.tool = html(PAGE); // what the live /slopcheck/ serves
+    this.tool = Response.redirect(ORIGIN, 308);
+    this.canonical = html(PAGE); // what the live /slopcheck/ serves
     this.answerOnce = {}; // "run list" -> the error GitHub answers once
     this.commands = [];
     this.requests = [];
@@ -99,6 +100,7 @@ class World {
   fetch = async (input) => {
     const url = typeof input === "string" ? input : input.url;
     this.requests.push(url);
+    if (url === ORIGIN) return this.canonical.clone();
     assert.ok(this.deployed, "the live site is read only after the deploy");
     if (url === `${SITE}/`) {
       if (this.stale > 0) {
@@ -108,7 +110,7 @@ class World {
       return html(this.home ?? LANDING);
     }
     if (url === `${SITE}/slopcheck/`) return this.tool.clone();
-    if (url === ORIGIN) return html(PAGE);
+    if (url === SITE + "/slopcheck/faq.html?q=reader") return Response.redirect(ORIGIN + "faq?q=reader", 308);
     throw new Error(`a request the fakes do not know: ${url}`);
   };
 
@@ -146,9 +148,9 @@ describe("deploy", () => {
     assert.equal(await world.deploy(), 0, world.printed);
     assert.deepEqual(world.ran("npx"), [["npx", "--no-install", "wrangler", "--version"],
       ["npx", "--no-install", "wrangler", "deploy"]]);
-    assert.deepEqual([...new Set(world.requests)].sort(), [`${SITE}/`, `${SITE}/slopcheck/`, ORIGIN].sort());
+    assert.deepEqual([...new Set(world.requests)].sort(), [`${SITE}/`, `${SITE}/slopcheck/`, SITE + "/slopcheck/faq.html?q=reader", ORIGIN].sort());
     assert.match(world.printed, /the index this commit's Worker renders/);
-    assert.match(world.printed, /slopcheck: open source slop detection/);
+    assert.match(world.printed, /Synthesis Story Review/);
     assert.match(world.printed, /deploy complete: aaaaaaaaaaaa serves https:\/\/tools\.synthesiswriting\.org/);
     assert.equal(globalThis.fetch, realFetch, "the global fetch is left as it was");
   });
@@ -194,7 +196,7 @@ describe("deploy", () => {
     world.home = "<!DOCTYPE html><title>synthesis writing tools</title><p>another index</p>";
     assert.equal(await world.deploy(), 1, world.printed);
     assert.match(world.printed, /does not read back/);
-    assert.match(world.printed, /not the index this commit's Worker renders/);
+    assert.match(world.printed, /does not serve the index this commit's Worker renders/);
     assert.equal(world.waits.length, 5, "it reads six times before it says so");
   });
 
@@ -204,11 +206,18 @@ describe("deploy", () => {
     assert.match(world.printed, /\/slopcheck\/ answers 404/);
   });
 
-  it("a failed wrangler deploy stops before reading the site", async () => {
+  it("keeps the old links intact when the new editor is unavailable", async () => {
+    world.canonical = html("unavailable", 503);
+    assert.equal(await world.deploy(), 1);
+    assert.equal(world.deployed, false);
+    assert.deepEqual(world.requests, [ORIGIN]);
+  });
+
+  it("a failed wrangler deploy stops before reading the old site", async () => {
     world.wrangler = 1;
     assert.equal(await world.deploy(), 1, world.printed);
     assert.match(world.printed, /wrangler deploy exited 1/);
-    assert.deepEqual(world.requests, []);
+    assert.deepEqual(world.requests, [ORIGIN]);
   });
 
   it("a GitHub server error reading CI is tried again", async () => {

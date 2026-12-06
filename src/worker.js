@@ -4,6 +4,9 @@
 // /<key> and /<key>/*; requests are proxied to the named Pages project,
 // preserving the trailing path. Each Pages project is independent.
 
+export const REVIEW_SITE = "https://storyreview.synthesiswork.org";
+const documents = new Set(["about", "tutorial", "faq", "quality-profile", "article-example", "developers",
+  "compare", "estimate", "provenance", "saved-view"]);
 const TOOL_ROUTES = {
   slopcheck: "slopcheck.pages.dev",
   // Add future tools here, e.g.:
@@ -24,7 +27,22 @@ export default {
     const toolKey = segments[0];
 
     if (toolKey && TOOL_ROUTES[toolKey]) {
-      return proxyToPages(request, url, toolKey, TOOL_ROUTES[toolKey], pathname);
+      let tail = pathname.slice(toolKey.length + 1) || "/";
+      if (toolKey === "slopcheck" && ["GET", "HEAD"].includes(request.method)) {
+        const name = tail.slice(1).replace(/\.html$/, "");
+        // Old bookmarklets and open comparisons deliver text only within their original origin.
+        if (tail === "/legacy-editor" || (["", "index"].includes(name) && url.searchParams.get("from") === "compare")) {
+          tail = "/";
+        } else if (tail === "/legacy-compare") {
+          tail = "/compare";
+        } else if (name === "" || name === "index" || documents.has(name)) {
+          const target = new URL(REVIEW_SITE);
+          target.pathname = name === "index" ? "/" : "/" + name;
+          target.search = url.search;
+          return Response.redirect(target.href, 308);
+        }
+      }
+      return proxyToPages(request, url, toolKey, TOOL_ROUTES[toolKey], tail);
     }
 
     // Root: serve a minimal landing page.
@@ -45,21 +63,11 @@ export default {
   },
 };
 
-async function proxyToPages(request, url, toolKey, targetHost, pathname) {
-  // Strip the /<toolKey> prefix before forwarding so the target Pages project
-  // sees a root-relative path. Example: /slopcheck/api/hosted/analyze becomes
-  // /api/hosted/analyze on slopcheck.pages.dev.
-  const prefix = `/${toolKey}`;
-  let targetPath = pathname.slice(prefix.length);
-  if (targetPath === "") targetPath = "/";
-
-  // Bare /slopcheck without trailing slash: redirect so relative URLs in the
-  // tool's HTML resolve correctly inside tools.synthesiswriting.org/slopcheck/.
-  if (pathname === prefix) {
-    return Response.redirect(`${url.origin}${prefix}/`, 308);
-  }
-
-  const targetUrl = new URL(targetPath + url.search, `https://${targetHost}`);
+async function proxyToPages(request, url, toolKey, targetHost, targetPath) {
+  const prefix = "/" + toolKey;
+  const targetUrl = new URL("https://" + targetHost);
+  targetUrl.pathname = targetPath;
+  targetUrl.search = url.search;
 
   // Build a forwarded request. Preserve method, headers, body. Override the
   // Host header to the target so the Pages project routes correctly.
@@ -111,7 +119,7 @@ function landingHtml() {
 <p>Open source tools from the synthesis writing ecosystem.</p>
 <p class="ecosystem-purpose">AI to assist, augment, and amplify human capability, not replace people</p>
 <ul>
-  <li><a href="/slopcheck/">slopcheck</a> — open source slop detection. Slop, not just AI.</li>
+  <li><a href="${REVIEW_SITE}/">Synthesis Story Review</a> (formerly SlopCheck). Get a second editorial read on a draft or a published story.</li>
 </ul>
 <p class="footer">
 Part of <a href="${ROUTER_HOME}">synthesiswriting.org</a>.
@@ -137,7 +145,7 @@ function notFoundHtml(pathname) {
 </head>
 <body>
 <h1>Path not found: <code>${escapeHtml(pathname)}</code></h1>
-<p>Available tools: <a href="/slopcheck/">slopcheck</a>.</p>
+<p>Available tools: <a href="${REVIEW_SITE}/">Synthesis Story Review</a>.</p>
 <p><a href="/">Back to the tools index</a>.</p>
 </body>
 </html>`;
